@@ -1,8 +1,9 @@
 package com.unioncnc.laserguide
 
+import android.Manifest
 import android.app.AlertDialog
 import android.content.Context
-import android.graphics.Bitmap
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
@@ -10,19 +11,19 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Bundle
 import android.text.InputType
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import com.jiangdg.ausbc.MultiCameraClient
-import com.jiangdg.ausbc.callback.ICameraStateCallBack
-import com.jiangdg.ausbc.callback.IPreviewDataCallBack
-import com.jiangdg.ausbc.camera.CameraUVC
-import com.jiangdg.ausbc.camera.bean.CameraRequest
-import com.jiangdg.ausbc.widget.AspectRatioTextureView
+import com.herohan.uvcapp.CameraHelper
+import com.herohan.uvcapp.ICameraHelper
+import com.serenegiant.usb.IFrameCallback
+import com.serenegiant.usb.UVCCamera
 import org.opencv.android.OpenCVLoader
-import org.opencv.android.Utils
 import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.imgproc.Imgproc
@@ -33,13 +34,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : AppCompatActivity() {
 
     companion object {
+        private const val REQ_CAMERA_PERM = 1001
         // SHA-256 of "123321789987"
         private const val SETTINGS_PWD_HASH =
             "3b1548e81048d36f1747120e3758a088a1c69c5b2f8d2d9c204687407f9a3706"
     }
 
     private lateinit var settings: LaserSettings
-    private val processor = LaserProcessor()
+    private lateinit var processor: LaserProcessor
     private val isProcessing = AtomicBoolean(false)
 
     private lateinit var ivCamera: ImageView
@@ -53,8 +55,7 @@ class MainActivity : AppCompatActivity() {
     private var settingsUnlocked = false
     private var settingsVisible = false
 
-    private var multiCameraClient: MultiCameraClient? = null
-    private var currentCamera: MultiCameraClient.ICamera? = null
+    private var cameraHelper: ICameraHelper? = null
     private val usbDevices = mutableListOf<UsbDevice>()
     private var toneGenerator: ToneGenerator? = null
 
@@ -64,15 +65,47 @@ class MainActivity : AppCompatActivity() {
         // Keep screen always on while app is running
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        OpenCVLoader.initLocal()
+        if (!OpenCVLoader.initLocal()) {
+            Toast.makeText(this, "OpenCV failed to load", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+
         settings = SettingsManager.load(this)
-        toneGenerator = ToneGenerator(AudioManager.STREAM_MUSIC, 90)
+        processor = LaserProcessor()
+        toneGenerator = try {
+            ToneGenerator(AudioManager.STREAM_MUSIC, 90)
+        } catch (_: Exception) {
+            null
+        }
 
         setContentView(R.layout.activity_main)
         bindViews()
         setupSliders()
         retranslate()
-        initOtgCameraManager()
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.CAMERA),
+                REQ_CAMERA_PERM
+            )
+        } else {
+            initOtgCameraManager()
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CAMERA_PERM) {
+            initOtgCameraManager()
+        }
     }
 
     private fun bindViews() {
@@ -258,40 +291,79 @@ class MainActivity : AppCompatActivity() {
 
     // ==================== USB OTG CAMERA ====================
     private fun initOtgCameraManager() {
-        multiCameraClient = MultiCameraClient(this, object : com.jiangdg.ausbc.callback.IDeviceConnectCallBack {
-            override fun onAttachDev(device: UsbDevice?) {
+        if (cameraHelper != null) return
+
+        val surfaceView = SurfaceView(this)
+        uvcSurfaceContainer.removeAllViews()
+        uvcSurfaceContainer.addView(surfaceView)
+
+        val helper = CameraHelper()
+        cameraHelper = helper
+
+        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                helper.addSurface(holder.surface, false)
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                helper.removeSurface(holder.surface)
+            }
+        })
+
+        helper.setStateCallback(object : ICameraHelper.StateCallback {
+            override fun onAttach(device: UsbDevice) {
                 runOnUiThread {
                     refreshOtgDeviceList()
-                    device?.let { multiCameraClient?.requestPermission(it) }
+                    helper.selectDevice(device)
                 }
             }
 
-            override fun onDetachDec(device: UsbDevice?) {
+            override fun onDeviceOpen(device: UsbDevice, isFirstOpen: Boolean) {
+                helper.openCamera()
+            }
+
+            override fun onCameraOpen(device: UsbDevice) {
+                helper.startPreview()
+                val size = helper.previewSize
+                val w = size?.width ?: LaserProcessor.W
+                val h = size?.height ?: LaserProcessor.H
+
+                helper.setFrameCallback(IFrameCallback { frame: ByteBuffer ->
+                    if (!isProcessing.compareAndSet(false, true)) return@IFrameCallback
+                    try {
+                        val bytes = ByteArray(frame.remaining())
+                        frame.get(bytes)
+                        val rgba = convertNv21ToRgba(bytes, w, h)
+                        val res = processor.process(rgba, settings)
+                        rgba.release()
+                        runOnUiThread {
+                            ivCamera.setImageBitmap(res.displayBitmap)
+                            ivMask.setImageBitmap(res.maskBitmap)
+                            tvLiveInfo.text = res.liveText
+                            if (res.justCentered) {
+                                toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
+                            }
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        isProcessing.set(false)
+                    }
+                }, UVCCamera.PIXEL_FORMAT_NV21)
+            }
+
+            override fun onCameraClose(device: UsbDevice) {}
+            override fun onDeviceClose(device: UsbDevice) {}
+
+            override fun onDetach(device: UsbDevice) {
                 runOnUiThread {
-                    currentCamera?.closeCamera()
-                    currentCamera = null
                     refreshOtgDeviceList()
                     tvLiveInfo.text = if (settings.lang == "ar") "تم فصل كاميرا OTG" else "OTG Camera Disconnected"
                 }
             }
 
-            override fun onConnectDev(device: UsbDevice?, ctrlBlock: com.jiangdg.usb.USBMonitor.UsbControlBlock?) {
-                if (device == null || ctrlBlock == null) return
-                runOnUiThread {
-                    openUvcCamera(device, ctrlBlock)
-                }
-            }
-
-            override fun onDisConnectDec(device: UsbDevice?, ctrlBlock: com.jiangdg.usb.USBMonitor.UsbControlBlock?) {
-                runOnUiThread {
-                    currentCamera?.closeCamera()
-                    currentCamera = null
-                }
-            }
-
-            override fun onCancelDev(device: UsbDevice?) {}
+            override fun onCancel(device: UsbDevice) {}
         })
-        multiCameraClient?.register()
+
         refreshOtgDeviceList()
     }
 
@@ -315,66 +387,11 @@ class MainActivity : AppCompatActivity() {
         spnOtgCamera.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
                 if (pos in usbDevices.indices) {
-                    multiCameraClient?.requestPermission(usbDevices[pos])
+                    cameraHelper?.selectDevice(usbDevices[pos])
                 }
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
-    }
-
-    private fun openUvcCamera(device: UsbDevice, ctrlBlock: com.jiangdg.usb.USBMonitor.UsbControlBlock) {
-        currentCamera?.closeCamera()
-        val cam = CameraUVC(this, device)
-        cam.setUsbControlBlock(ctrlBlock)
-        currentCamera = cam
-
-        uvcSurfaceContainer.removeAllViews()
-        val textureView = AspectRatioTextureView(this)
-        uvcSurfaceContainer.addView(textureView)
-
-        val request = CameraRequest.Builder()
-            .setPreviewWidth(LaserProcessor.W)
-            .setPreviewHeight(LaserProcessor.H)
-            .setRenderMode(CameraRequest.RenderMode.OPENGL)
-            .setDefaultRotateType(com.jiangdg.ausbc.render.env.RotateType.ANGLE_0)
-            .create()
-
-        cam.setCameraStateCallBack(object : ICameraStateCallBack {
-            override fun onCameraState(
-                self: MultiCameraClient.ICamera,
-                code: ICameraStateCallBack.State,
-                msg: String?
-            ) {
-                if (code == ICameraStateCallBack.State.OPENED) {
-                    cam.addPreviewDataCallBack(object : IPreviewDataCallBack {
-                        override fun onPreviewData(
-                            data: ByteArray?,
-                            width: Int,
-                            height: Int,
-                            format: IPreviewDataCallBack.DataFormat
-                        ) {
-                            if (data == null || !isProcessing.compareAndSet(false, true)) return
-                            try {
-                                val rgba = convertNv21ToRgba(data, width, height)
-                                val res = processor.process(rgba, settings)
-                                rgba.release()
-                                runOnUiThread {
-                                    ivCamera.setImageBitmap(res.displayBitmap)
-                                    ivMask.setImageBitmap(res.maskBitmap)
-                                    tvLiveInfo.text = res.liveText
-                                    if (res.justCentered) {
-                                        toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
-                                    }
-                                }
-                            } finally {
-                                isProcessing.set(false)
-                            }
-                        }
-                    })
-                }
-            }
-        })
-        cam.openCamera(textureView, request)
     }
 
     private fun convertNv21ToRgba(nv21: ByteArray, width: Int, height: Int): Mat {
@@ -388,8 +405,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        currentCamera?.closeCamera()
-        multiCameraClient?.unRegister()
+        cameraHelper?.release()
         toneGenerator?.release()
     }
 }
