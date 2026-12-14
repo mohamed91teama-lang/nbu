@@ -1,0 +1,3 @@
+-keep class org.opencv.** { *; }
+-keep class com.jiangdg.ausbc.** { *; }
+-keep class com.jiangdg.uvc.** { *; }
