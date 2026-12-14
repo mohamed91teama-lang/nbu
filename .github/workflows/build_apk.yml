@@ -25,12 +25,7 @@ jobs:
       - name: Build Debug APK
         run: |
           SETTINGS_FILE=$(find . -maxdepth 3 -name "settings.gradle.kts" | head -n 1)
-          if [ -z "$SETTINGS_FILE" ]; then
-            echo "لم يتم العثور على ملفات المشروع! تأكد من رفع محتويات مجلد LaserGuideAndroid."
-            exit 1
-          fi
           PROJECT_DIR=$(dirname "$SETTINGS_FILE")
-          echo "Building in: $PROJECT_DIR"
           cd "$PROJECT_DIR"
           gradle assembleDebug
 
@@ -39,4 +34,3 @@ jobs:
         with:
           name: LaserGuide-debug-apk
           path: "**/app/build/outputs/apk/debug/app-debug.apk"
-          
