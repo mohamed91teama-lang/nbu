@@ -37,7 +37,7 @@ class MainActivity : AppCompatActivity() {
         private const val REQ_CAMERA_PERM = 1001
         // SHA-256 of "123321789987"
         private const val SETTINGS_PWD_HASH =
-            "3b1548e81048d36f1747120e3758a088a1c69c5b2f8d2d9c204687407f9a3706"
+            "ca6fe308c3d2aa9493dc016ebb93a437eeb4b6c38bb6a3d152a5678251b098b8"
     }
 
     private lateinit var settings: LaserSettings
