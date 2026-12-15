@@ -20,7 +20,9 @@ class LaserProcessor {
         private const val V_MIN = 80.0
     }
 
-    private val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0))
+    private val kernel by lazy {
+        Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0))
+    }
     private var wasCentered = false
 
     fun process(rgbaInput: Mat, s: LaserSettings): ProcessResult {
@@ -48,7 +50,7 @@ class LaserProcessor {
             val cropH = (H / zoomFactor).toInt()
             val x1 = max(0, min(W - cropW, (cxOrig - cropW / 2.0).toInt()))
             val y1 = max(0, min(H - cropH, (cyOrig - cropH / 2.0).toInt()))
-            val cropped = Mat(bgr, Rect(x1, y1, cropW, cropH))
+            val cropped = Mat(bgr, Rect(x1, y1, cropW, cropH)).clone()
             Imgproc.resize(cropped, bgr, Size(W.toDouble(), H.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
             cropped.release()
 
