@@ -11,10 +11,12 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Bundle
 import android.text.InputType
+import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -238,6 +240,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 4, 0, 4)
         }
         val tvLabel = TextView(this).apply {
@@ -246,12 +249,21 @@ class MainActivity : AppCompatActivity() {
             textSize = 11f
             layoutParams = LinearLayout.LayoutParams(150, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
-        val tvVal = TextView(this).apply {
-            text = init.toString()
+
+        var syncing = false
+        val etVal = EditText(this).apply {
+            setText(init.toString())
             setTextColor(ContextCompat.getColor(context, R.color.accent))
+            setBackgroundColor(ContextCompat.getColor(context, R.color.panel_2))
             textSize = 11f
-            layoutParams = LinearLayout.LayoutParams(60, LinearLayout.LayoutParams.WRAP_CONTENT)
+            gravity = Gravity.CENTER
+            inputType = InputType.TYPE_CLASS_NUMBER
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            isSingleLine = true
+            setPadding(4, 6, 4, 6)
+            layoutParams = LinearLayout.LayoutParams(90, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
+
         val seek = SeekBar(this).apply {
             this.max = max - min
             progress = (init - min).coerceIn(0, max - min)
@@ -259,16 +271,46 @@ class MainActivity : AppCompatActivity() {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     val v = min + p
-                    tvVal.text = v.toString()
+                    if (!syncing) {
+                        syncing = true
+                        etVal.setText(v.toString())
+                        etVal.setSelection(etVal.text.length)
+                        syncing = false
+                    }
                     onChanged(v)
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
         }
+
+        fun applyTypedValue() {
+            if (syncing) return
+            val typed = etVal.text.toString().toIntOrNull() ?: return
+            val clamped = typed.coerceIn(min, max)
+            syncing = true
+            seek.progress = clamped - min
+            if (clamped != typed) {
+                etVal.setText(clamped.toString())
+                etVal.setSelection(etVal.text.length)
+            }
+            syncing = false
+            onChanged(clamped)
+        }
+
+        etVal.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                applyTypedValue()
+            }
+            false
+        }
+        etVal.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) applyTypedValue()
+        }
+
         row.addView(tvLabel)
         row.addView(seek)
-        row.addView(tvVal)
+        row.addView(etVal)
         parent.addView(row)
     }
 
